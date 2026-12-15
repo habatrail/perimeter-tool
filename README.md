@@ -7,6 +7,7 @@ Open a DXF or vector PDF drawing, select lines, arcs and curves, and get the tot
 - Click or tap to select, Shift or Multi to add, Alt-drag or Box to box select. Select connected grabs a whole shape.
 - Units and scale: check the detected units, then use "Set from selected line" with a known real length, or type a scale factor.
 - Copy total copies the inch total.
+- DXF dimensions and text are drawn for reference (Annotations checkbox under Layers). They are never selected or measured.
 
 ## Develop
 ```

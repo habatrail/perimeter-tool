@@ -243,6 +243,54 @@ with sync_playwright() as p:
     check('calibrated factor 1 back to in', page.input_value('#factorInput') == '1', page.input_value('#factorInput'))
     page.screenshot(path=os.path.join(OUT, 'desktop-dxf.png'))
 
+    # annotations: dimensions and text are shown but never measured or selected
+    page.set_input_files('#fileInput', os.path.join(FIX, 'annotated.dxf'))
+    page.wait_for_function('perimeterTool.state.doc && perimeterTool.state.doc.entities.length === 4')
+    n_ann = page.evaluate('perimeterTool.state.doc.annotations.length')
+    check('annotations imported', n_ann == 13, str(n_ann))
+    check('annotations: size from geometry only', text(page, 'sizeIn') == '10.000 x 10.000 in', text(page, 'sizeIn'))
+    check('annotations: no skipped warnings', text(page, 'messages') == '', text(page, 'messages'))
+    page.click('#btnAll')
+    check('annotations: select all total unchanged', text(page, 'totIn') == '40.000' and text(page, 'totCount') == '4',
+          text(page, 'totCount') + ' ' + text(page, 'totIn'))
+    check('annotations toggle exists, on by default', page.locator('#annToggle').count() == 1 and page.is_checked('#annToggle'))
+    check('annotations toggle label', 'Annotations (13)' in text(page, 'annLabel'), text(page, 'annLabel'))
+    page.click('#btnClear')
+    vb = page.locator('#view').bounding_box()
+    page.mouse.move(vb['x'] + vb['width'] / 2, vb['y'] + vb['height'] / 2)
+    page.mouse.wheel(0, 250)  # zoom out so the dimensions below and right are on screen
+    page.wait_for_timeout(150)
+
+    def ink(wx0, wy0, wx1, wy1):
+        """Non-white canvas pixels inside a world-space box."""
+        return page.evaluate(f"""(async () => {{
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const c = document.getElementById('view'), k = c.width / c.clientWidth;
+            const [ax, ay] = perimeterTool.toScreen({wx0}, {wy1}), [bx, by] = perimeterTool.toScreen({wx1}, {wy0});
+            const d = c.getContext('2d').getImageData(Math.round(ax * k), Math.round(ay * k),
+              Math.max(1, Math.round((bx - ax) * k)), Math.max(1, Math.round((by - ay) * k))).data;
+            let n = 0;
+            for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] + d[i + 1] + d[i + 2] < 720) n++;
+            return n; }})()""")
+    below = (1, -1.9, 9, -0.6)   # dimension line, arrows and the "10" under the square
+    beside = (10.6, 1, 11.9, 9)  # vertical dimension right of the square
+    on_below, on_beside = ink(*below), ink(*beside)
+    check('annotations drawn below and beside the square', on_below > 50 and on_beside > 50, f'{on_below} {on_beside}')
+    # a click on the dimension text selects nothing
+    tx, ty = canvas_point(page, 5, -1.15)
+    page.mouse.click(tx, ty)
+    check('annotations are not selectable', text(page, 'totCount') == '0', text(page, 'totCount'))
+    page.screenshot(path=os.path.join(OUT, 'annotations.png'))
+    page.uncheck('#annToggle')
+    off_below, off_beside = ink(*below), ink(*beside)
+    check('annotations toggle hides them', off_below == 0 and off_beside == 0, f'{off_below} {off_beside}')
+    page.click('#btnAll')
+    check('annotations hidden: total unchanged', text(page, 'totIn') == '40.000', text(page, 'totIn'))
+    page.screenshot(path=os.path.join(OUT, 'annotations-off.png'))
+    page.check('#annToggle')
+    check('annotations toggle shows them again', ink(*below) == on_below, str(ink(*below)))
+    page.click('#btnClear')
+
     # performance: several thousand entities
     big = os.path.join(OUT, 'big.dxf')
     parts = ['0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n']
@@ -310,12 +358,12 @@ with sync_playwright() as p:
                 + g(0, 'SEQEND', 8, '0')
                 + g(0, 'SPLINE', 8, '0', 70, 12, 71, 2, 72, 6, 73, 3, 40, 0, 40, 0, 40, 0, 40, 1, 40, 1, 40, 1,
                     10, 1, 20, 0, 41, 1, 10, 1, 20, 1, 41, w, 10, 0, 20, 1, 41, 1)
-                + g(0, 'TEXT', 8, '0', 10, 0, 20, 0, 40, 1, 1, 'x')
+                + g(0, 'POINT', 8, '0', 10, 0, 20, 0)
                 + g(0, 'ENDSEC', 0, 'EOF'))
     page.set_input_files('#fileInput', warn)
     page.wait_for_function('perimeterTool.state.doc && perimeterTool.state.doc.entities.length === 1')
     msg = text(page, 'messages')
-    check('warning: unsupported list', 'Skipped unsupported entities: TEXT (1).' in msg, msg)
+    check('warning: unsupported list', 'Skipped unsupported entities: POINT (1).' in msg, msg)
     check('warning: paper space', 'Skipped 1 paper space entity. Only model space geometry is measured.' in msg, msg)
     check('warning: mesh polyline', 'Skipped 1 polyface or mesh polyline' in msg, msg)
     check('warning: spline weights', 'Skipped 1 spline whose weights could not be read' in msg, msg)

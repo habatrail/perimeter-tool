@@ -13,6 +13,7 @@ const PDFJS_BASE = typeof __PDFJS_BASE__ !== 'undefined'
 
 const COLOR_LINE = '#1f2933';
 const COLOR_SEL = '#d9480f';
+const COLOR_ANN = '#8a96a3';
 const $ = id => document.getElementById(id);
 
 // ---------- state ----------
@@ -28,6 +29,8 @@ const S = {
   view: { s: 1, tx: 0, ty: 0 },
   ox: 0, oy: 0,       // path origin offset for float precision
   basePath: null, selPath: null,
+  showAnn: true,      // Annotations checkbox
+  ann: { stroke: null, fill: null, texts: [] }, // visible annotations, drawn under geometry
   boxMode: false, multiMode: false,
   box: null,          // {x0,y0,x1,y1} screen
 };
@@ -133,6 +136,52 @@ function pathFor(ids) {
 function rebuildBase() { S.basePath = S.doc ? pathFor(S.geo.keys()) : null; }
 function rebuildSel() { S.selPath = S.doc ? pathFor(S.selected) : null; }
 
+// Annotations (DXF dimensions and text): display only, never in S.geo, the grid,
+// selection, totals or bounds. Hidden with their layer, if it is in the list.
+function rebuildAnn() {
+  const stroke = new Path2D(), fill = new Path2D(), texts = [];
+  for (const a of S.doc?.annotations || []) {
+    if (S.layers.get(a.layer)?.visible === false) continue;
+    if (a.kind === 'text') {
+      const lines = a.text.split('\n');
+      texts.push({ ...a, lines, maxLen: Math.max(...lines.map(l => l.length)) });
+      continue;
+    }
+    const p = a.kind === 'fill' ? fill : stroke, pts = a.points;
+    if (!pts.length) continue;
+    p.moveTo(pts[0][0] - S.ox, pts[0][1] - S.oy);
+    for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0] - S.ox, pts[i][1] - S.oy);
+    if (a.kind === 'fill') p.closePath();
+  }
+  S.ann = { stroke, fill, texts };
+}
+
+// DXF text height is cap height; canvas sizes fonts by em.
+const CAP = 0.72, LINE_SPACING = 5 / 3, MIN_TEXT_PX = 3;
+function drawAnnTexts() {
+  const v = S.view;
+  ctx.fillStyle = COLOR_ANN;
+  ctx.textBaseline = 'alphabetic';
+  for (const t of S.ann.texts) {
+    const h = t.height * v.s;
+    if (!(h >= MIN_TEXT_PX)) continue;
+    const [sx, sy] = toScreen(t.x, t.y);
+    const n = t.lines.length, ls = h * LINE_SPACING, font = h / CAP;
+    const reach = font * (0.7 * t.maxLen + 1) + ls * n;
+    if (sx < -reach || sx > cssW + reach || sy < -reach || sy > cssH + reach) continue;
+    // first baseline, screen px below the anchor in the text's frame
+    const first = t.valign === 'top' ? h
+      : t.valign === 'middle' ? h / 2 - (n - 1) * ls / 2
+        : t.valign === 'bottom' ? -(n - 1) * ls - 0.25 * h
+          : -(n - 1) * ls;
+    ctx.setTransform(dpr, 0, 0, dpr, dpr * sx, dpr * sy);
+    ctx.rotate(-t.rotation);
+    ctx.font = `${font}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textAlign = t.halign;
+    for (let i = 0; i < n; i++) ctx.fillText(t.lines[i], 0, first + i * ls);
+  }
+}
+
 // ---------- view ----------
 const canvas = $('view');
 const ctx = canvas.getContext('2d');
@@ -191,8 +240,16 @@ function draw() {
   $('emptyHint').hidden = !!S.doc;
   if (!S.doc) return;
   const v = S.view;
-  ctx.setTransform(dpr * v.s, 0, 0, -dpr * v.s, dpr * (v.tx + S.ox * v.s), dpr * (v.ty - S.oy * v.s));
+  const world = () => ctx.setTransform(dpr * v.s, 0, 0, -dpr * v.s, dpr * (v.tx + S.ox * v.s), dpr * (v.ty - S.oy * v.s));
+  world();
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  if (S.showAnn && S.doc.annotations?.length) {
+    ctx.fillStyle = COLOR_ANN; ctx.fill(S.ann.fill);
+    ctx.strokeStyle = COLOR_ANN; ctx.lineWidth = 0.75 / v.s;
+    ctx.stroke(S.ann.stroke);
+    drawAnnTexts();
+    world();
+  }
   if (S.basePath) {
     ctx.strokeStyle = COLOR_LINE; ctx.lineWidth = 1 / v.s;
     ctx.stroke(S.basePath);
@@ -470,6 +527,8 @@ $('btnCopy').onclick = async () => {
   setTimeout(() => { $('copyStatus').textContent = ''; }, 2500);
 };
 
+$('annToggle').onchange = () => { S.showAnn = $('annToggle').checked; requestDraw(); };
+
 $('sheetHandle').onclick = () => document.body.classList.toggle('sheet-collapsed');
 
 function renderLayers() {
@@ -483,7 +542,7 @@ function renderLayers() {
     cb.onchange = () => {
       info.visible = cb.checked;
       if (!info.visible) for (const id of [...S.selected]) if (S.geo.get(id).e.layer === name) S.selected.delete(id);
-      rebuildBase(); selectionChanged();
+      rebuildBase(); rebuildAnn(); selectionChanged();
     };
     const span = document.createElement('span');
     span.className = 'name'; span.textContent = `${name} (${info.count})`;
@@ -538,7 +597,10 @@ function showDoc(doc, kind, { keepScale = false } = {}) {
   }
   setMessages(msgs);
   renderLayers();
-  rebuildBase(); rebuildSel();
+  rebuildBase(); rebuildSel(); rebuildAnn();
+  const nAnn = doc.annotations?.length || 0;
+  $('annText').textContent = nAnn ? `Annotations (${nAnn})` : 'Annotations';
+  $('annToggle').disabled = !nAnn;
   updatePanel();
   fit();
   requestDraw();
