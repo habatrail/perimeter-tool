@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Perimeter Tool</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1f2933; --muted: #616e7c; --line: #d9dde3;
+    --accent: #d9480f; --accent-ink: #ffffff; --btn: #eef0f3; --warn-bg: #fff4e5; --warn-ink: #8a4b00;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink); background: var(--bg);
+    display: grid; grid-template-columns: 1fr 340px; grid-template-rows: 100%;
+    overflow: hidden;
+  }
+  #stage { user-select: none; -webkit-user-select: none; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #toolbar {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  #canvasWrap { position: relative; flex: 1; min-height: 0; background: #fff; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  #emptyHint {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); pointer-events: none; text-align: center; padding: 24px;
+  }
+  #dropOverlay {
+    position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 8px;
+    background: rgba(217, 72, 15, 0.06); display: none; align-items: center; justify-content: center;
+    color: var(--accent); font-weight: 600; pointer-events: none;
+  }
+  body.dragging #dropOverlay { display: flex; }
+  #panel {
+    background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto;
+    padding: 12px 14px 24px;
+  }
+  section { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  section:last-child { border-bottom: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 6px; }
+  button, select, input {
+    font: inherit; color: inherit;
+  }
+  button {
+    background: var(--btn); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
+    cursor: pointer; min-height: 34px;
+  }
+  @media (hover: hover) { button:hover:not(:disabled) { border-color: #b6bdc6; } }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  input[type=number], input[type=text], select {
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-height: 34px; background: #fff;
+  }
+  input[type=number] { width: 110px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+  .muted { color: var(--muted); }
+  .file-label { display: inline-block; }
+  #fileName { word-break: break-all; }
+  #totals { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 4px 0 8px; }
+  #totals .v { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+  #totIn { font-size: 20px; }
+  #messages:empty { display: none; }
+  .msg { background: var(--warn-bg); color: var(--warn-ink); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
+  .msg.error { background: #fde8e8; color: #9b1c1c; }
+  .msg.ok { background: #e6f4ea; color: #1e6b34; }
+  #layers { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+  #layers li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+  #layers li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #layers li button { min-height: 28px; padding: 2px 8px; }
+  #unitNote { color: var(--warn-ink); }
+  #unitNote:empty { display: none; }
+  #sheetHandle { display: none; }
+
+  @media (max-width: 760px) {
+    body { grid-template-columns: 100%; grid-template-rows: 1fr auto; }
+    #panel {
+      border-left: 0; border-top: 1px solid var(--line); max-height: 46vh;
+      border-radius: 12px 12px 0 0; box-shadow: 0 -4px 16px rgba(0,0,0,0.08);
+      padding-bottom: calc(16px + env(safe-area-inset-bottom));
+    }
+    body.sheet-collapsed #panel { max-height: 132px; overflow: hidden; }
+    #sheetHandle {
+      display: block; width: 100%; min-height: 22px; padding: 6px 0; margin: -6px 0 2px;
+      background: none; border: 0;
+    }
+    #sheetHandle::before {
+      content: ""; display: block; width: 44px; height: 5px; border-radius: 3px; background: #c4cad2; margin: 0 auto;
+    }
+    #toolbar { padding: 6px; gap: 5px; }
+    #toolbar button { padding: 5px 8px; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="toolbar">
+    <button id="btnOpen" class="primary" title="Open a .dxf or .pdf file">Open</button>
+    <button id="btnFit" title="Fit drawing to view">Fit</button>
+    <button id="btnBox" title="Drag to box select (Alt-drag on desktop)">Box</button>
+    <button id="btnMulti" title="Taps add or remove from the selection">Multi</button>
+    <button id="btnConnected" title="Add entities joined end to end with the selection">Select connected</button>
+    <button id="btnAll">Select all</button>
+    <button id="btnInvert">Invert</button>
+    <button id="btnClear">Clear</button>
+  </div>
+  <div id="canvasWrap">
+    <canvas id="view"></canvas>
+    <div id="emptyHint">Open or drop a .dxf or .pdf file to begin.</div>
+    <div id="dropOverlay">Drop a .dxf or .pdf file</div>
+  </div>
+</div>
+<aside id="panel">
+  <button id="sheetHandle" aria-label="Expand or collapse panel"></button>
+  <section>
+    <h2>Selected length</h2>
+    <div id="totals">
+      <span class="muted">Count</span><span class="v" id="totCount">0</span>
+      <span class="muted">Inches</span><span class="v" id="totIn">0.000</span>
+      <span class="muted">Feet</span><span class="v" id="totFt">0.0000</span>
+      <span class="muted">mm</span><span class="v" id="totMm">0.000</span>
+    </div>
+    <div class="row"><button id="btnCopy" class="primary">Copy total</button><span id="copyStatus" class="muted"></span></div>
+  </section>
+  <section>
+    <h2>File</h2>
+    <div class="row">
+      <input type="file" id="fileInput" accept=".dxf,.pdf" class="file-label">
+    </div>
+    <div id="fileName" class="muted"></div>
+    <div class="row" id="pageRow" hidden>
+      <label for="pageSelect">Page</label>
+      <select id="pageSelect"></select>
+    </div>
+    <div id="messages"></div>
+  </section>
+  <section>
+    <h2>Units and scale</h2>
+    <div>Detected units: <strong id="detectedUnits">none</strong></div>
+    <div id="unitNote"></div>
+    <div class="row">
+      <label for="unitSelect">Drawing units</label>
+      <select id="unitSelect">
+        <option value="in">in</option><option value="ft">ft</option>
+        <option value="mm">mm</option><option value="cm">cm</option><option value="pt">pt (1/72 in)</option>
+      </select>
+    </div>
+    <div>Imported size: <span id="sizeUnits">none</span></div>
+    <div class="muted">In inches: <span id="sizeIn">none</span></div>
+    <div class="row">
+      <label for="factorInput">Scale factor</label>
+      <input type="number" id="factorInput" value="1" min="0" step="any" inputmode="decimal">
+      <button id="btnResetScale">Reset</button>
+    </div>
+    <div class="row">
+      <label for="realLength">Selected line is really</label>
+    </div>
+    <div class="row">
+      <input type="number" id="realLength" min="0" step="any" inputmode="decimal" placeholder="length">
+      <select id="realUnit"><option value="in">in</option><option value="ft">ft</option><option value="mm">mm</option></select>
+      <button id="btnSetFromLine" disabled>Set from selected line</button>
+    </div>
+    <div id="scaleStatus" class="muted"></div>
+  </section>
+  <section>
+    <h2>Layers</h2>
+    <ul id="layers"></ul>
+  </section>
+  <section class="muted">
+    Drag to pan, wheel or pinch to zoom. Click or tap selects; Shift-click adds or removes.
+    Alt-drag or Box mode selects entities fully inside the box.
+  </section>
+</aside>
+<!--APP_SCRIPT-->
+</body>
+</html>
