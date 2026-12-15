@@ -91,3 +91,33 @@ test('image-only page gives 0 entities and skipped.IMAGE 1', async () => {
   assert.equal(r.skipped.IMAGE, 1);
   assert.equal(r.bounds, null);
 });
+
+// ---- final review fixes ----
+// Page with content 0 0 m 100 0 l S and a Square annotation whose appearance
+// stream draws a 10 pt line. Annotations are excluded from the import.
+function makeAnnotPdf() {
+  const content = '0 0 m 100 0 l S';
+  const ap = '0 0 m 10 0 l S';
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Annot /Subtype /Square /Rect [300 300 400 400] /AP << /N 6 0 R >> >>',
+    `<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length ${ap.length} >>\nstream\n${ap}\nendstream`,
+  ];
+  let out = '%PDF-1.4\n';
+  const offs = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  offs.forEach(o => { out += String(o).padStart(10, '0') + ' 00000 n \n'; });
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(out, 'latin1'));
+}
+
+test('annotation appearance streams contribute no entities; page content imports', async () => {
+  const r = await importPdf(makeAnnotPdf(), pdfjsLib);
+  assert.equal(r.entities.length, 1);
+  assert.equal(total(r), 100);
+});

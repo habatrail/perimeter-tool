@@ -41,7 +41,9 @@ export async function importPdf(data, pdfjsLib, { page = 1 } = {}) {
   const vp = pg.getViewport({ scale: 1 });
   // user space -> device (y-down) -> y-up from bottom-left
   const base = mul([1, 0, 0, -1, 0, vp.height], vp.transform);
-  const ops = await pg.getOperatorList();
+  // Annotations (comments, markups, form widgets) are not part of the drawing;
+  // their appearance streams would import at the wrong place and size.
+  const ops = await pg.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.DISABLE });
 
   const painted = new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill,
     OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
