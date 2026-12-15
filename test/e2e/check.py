@@ -256,10 +256,19 @@ with sync_playwright() as p:
     check('annotations toggle exists, on by default', page.locator('#annToggle').count() == 1 and page.is_checked('#annToggle'))
     check('annotations toggle label', 'Annotations (13)' in text(page, 'annLabel'), text(page, 'annLabel'))
     page.click('#btnClear')
+    rows = page.locator('#layers li')
+    names = [rows.nth(i).locator('.name').inner_text() for i in range(rows.count())]
+    check('layer rows: geometry then annotation-only', names == ['CUT (4)', 'NOTES (1 annotation)', 'DIM (12 annotations)'], str(names))
+    check('annotation-only rows have a checkbox and no Select', all(
+        rows.nth(i).locator('input[type=checkbox]').count() == 1 and rows.nth(i).locator('button').count() == 0 for i in (1, 2))
+        and rows.nth(0).locator('button').count() == 1)
+    # Fit frames geometry plus visible annotations: the far corners are on screen
     vb = page.locator('#view').bounding_box()
-    page.mouse.move(vb['x'] + vb['width'] / 2, vb['y'] + vb['height'] / 2)
-    page.mouse.wheel(0, 250)  # zoom out so the dimensions below and right are on screen
-    page.wait_for_timeout(150)
+    fx0, fy0 = page.evaluate('perimeterTool.toScreen(0, -1.7)')
+    fx1, fy1 = page.evaluate('perimeterTool.toScreen(11.7, 10.85)')
+    check('fit frames annotations', 0 <= fx0 and fx1 <= vb['width'] and 0 <= fy1 and fy0 <= vb['height'],
+          f'{fx0:.0f},{fy0:.0f} {fx1:.0f},{fy1:.0f} in {vb["width"]:.0f}x{vb["height"]:.0f}')
+    s_on = page.evaluate('perimeterTool.state.view.s')
 
     def ink(wx0, wy0, wx1, wy1):
         """Non-white canvas pixels inside a world-space box."""
@@ -281,13 +290,32 @@ with sync_playwright() as p:
     page.mouse.click(tx, ty)
     check('annotations are not selectable', text(page, 'totCount') == '0', text(page, 'totCount'))
     page.screenshot(path=os.path.join(OUT, 'annotations.png'))
+    # per-layer: hiding DIM hides the dimensions but keeps the NOTES text
+    note = (0, 10.4, 8, 10.9)
+    on_note = ink(*note)
+    rows.nth(2).locator('input[type=checkbox]').uncheck()
+    check('hiding DIM layer hides dimensions only', ink(*below) == 0 and ink(*beside) == 0 and ink(*note) == on_note > 50,
+          f'{ink(*below)} {ink(*beside)} {ink(*note)}')
+    rows.nth(2).locator('input[type=checkbox]').check()
+    check('showing DIM layer again', ink(*below) == on_below, str(ink(*below)))
     page.uncheck('#annToggle')
     off_below, off_beside = ink(*below), ink(*beside)
     check('annotations toggle hides them', off_below == 0 and off_beside == 0, f'{off_below} {off_beside}')
     page.click('#btnAll')
     check('annotations hidden: total unchanged', text(page, 'totIn') == '40.000', text(page, 'totIn'))
     page.screenshot(path=os.path.join(OUT, 'annotations-off.png'))
+    page.click('#btnFit')
+    s_off = page.evaluate('perimeterTool.state.view.s')
+    gx0, gy0 = page.evaluate('perimeterTool.toScreen(0, 0)')
+    gx1, gy1 = page.evaluate('perimeterTool.toScreen(10, 10)')
+    # geometry fills the view to the 24 px fit padding on its tighter axis
+    margin = min(gx0, vb['width'] - gx1, gy1, vb['height'] - gy0)
+    check('fit with annotations off frames geometry only', s_off > s_on * 1.1 and abs(margin - 24) < 1,
+          f'scale {s_on:.2f} -> {s_off:.2f}, margin {margin:.1f}')
+    check('size and total still geometry only', text(page, 'sizeIn') == '10.000 x 10.000 in' and text(page, 'totIn') == '40.000')
     page.check('#annToggle')
+    page.click('#btnFit')
+    check('fit with annotations back on', abs(page.evaluate('perimeterTool.state.view.s') - s_on) < 1e-9)
     check('annotations toggle shows them again', ink(*below) == on_below, str(ink(*below)))
     page.click('#btnClear')
 

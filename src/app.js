@@ -5,7 +5,7 @@ import { importPdf } from './pdf.js';
 import {
   computeTotal, connectedIds, connectTolerance, unitToInches, factorFromReal, factorForUnitChange,
 } from './selection.js';
-import { createTicket, describeSkipped } from './uiutil.js';
+import { createTicket, describeSkipped, layerInfo, fitBounds } from './uiutil.js';
 
 /* global __PDFJS_BASE__ */
 const PDFJS_BASE = typeof __PDFJS_BASE__ !== 'undefined'
@@ -141,7 +141,7 @@ function rebuildSel() { S.selPath = S.doc ? pathFor(S.selected) : null; }
 function rebuildAnn() {
   const stroke = new Path2D(), fill = new Path2D(), texts = [];
   for (const a of S.doc?.annotations || []) {
-    if (S.layers.get(a.layer)?.visible === false) continue;
+    if (!annVisible(a)) continue;
     if (a.kind === 'text') {
       const lines = a.text.split('\n');
       texts.push({ ...a, lines, maxLen: Math.max(...lines.map(l => l.length)) });
@@ -212,8 +212,11 @@ function toScreen(x, y) {
   return [x * v.s + v.tx, -y * v.s + v.ty];
 }
 
+const annVisible = a => S.layers.get(a.layer)?.visible !== false;
+
+// Frames geometry plus visible annotations when they are shown.
 function fit() {
-  const b = S.doc?.bounds;
+  const b = S.doc && fitBounds(S.doc.bounds, S.doc.annotations, S.showAnn, annVisible);
   if (!b || !cssW || !cssH) return;
   const pad = 24;
   const w = Math.max(b.maxX - b.minX, 1e-9), h = Math.max(b.maxY - b.minY, 1e-9);
@@ -545,7 +548,14 @@ function renderLayers() {
       rebuildBase(); rebuildAnn(); selectionChanged();
     };
     const span = document.createElement('span');
-    span.className = 'name'; span.textContent = `${name} (${info.count})`;
+    span.className = 'name';
+    if (!info.count) { // annotations only: visibility, nothing to select
+      span.textContent = `${name} (${info.annCount} annotation${info.annCount === 1 ? '' : 's'})`;
+      li.append(cb, span);
+      ul.appendChild(li);
+      continue;
+    }
+    span.textContent = `${name} (${info.count})`;
     const sel = document.createElement('button');
     sel.textContent = 'Select';
     sel.onclick = () => {
@@ -566,11 +576,7 @@ const loadTicket = createTicket();
 function showDoc(doc, kind, { keepScale = false } = {}) {
   S.doc = { ...doc, kind };
   S.selected = new Set();
-  S.layers = new Map();
-  for (const e of doc.entities) {
-    const l = S.layers.get(e.layer);
-    if (l) l.count++; else S.layers.set(e.layer, { count: 1, visible: true });
-  }
+  S.layers = layerInfo(doc.entities, doc.annotations);
   buildGeometry(doc.entities);
   const unknown = doc.units === 'unknown';
   if (!keepScale) {
