@@ -28,7 +28,7 @@ import DxfParser from 'dxf-parser';
 import { entityPoints } from './geometry.js';
 
 const TWO_PI = Math.PI * 2;
-const UNITS = { 1: 'in', 2: 'ft', 4: 'mm', 5: 'cm' };
+const UNITS = { 1: 'in', 2: 'ft', 4: 'mm', 5: 'cm', 6: 'm' };
 const EPS = 1e-9;
 const BULGE_SAMPLES = 256;
 
@@ -225,6 +225,7 @@ export function importDxfFromParsed(parsed, ocs = {}, splines = {}) {
 
   const walk = (list, M, depth, stack) => {
     for (const e of list || []) {
+      if (e.inPaperSpace) { skip('PAPER_SPACE'); continue; } // layout sheet, not model geometry
       if (e.type === 'INSERT') {
         const blk = blocks[e.name];
         if (!blk || depth > 16 || stack.includes(e.name)) { skip('INSERT'); continue; }

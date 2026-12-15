@@ -41,10 +41,10 @@ test('INSERT scaled x2 doubles lengths, missing INSUNITS is unknown', () => {
   near(total(r), 80);
 });
 
-test('units map: 2 ft, 4 mm, 5 cm, other unknown', () => {
+test('units map: 2 ft, 4 mm, 5 cm, 6 m, other unknown', () => {
   const u = (n) => importDxf(dxf([LINE(0, 0, 1, 0)], { units: n })).units;
   assert.equal(u(2), 'ft'); assert.equal(u(4), 'mm'); assert.equal(u(5), 'cm');
-  assert.equal(u(1), 'in'); assert.equal(u(6), 'unknown'); assert.equal(u(0), 'unknown');
+  assert.equal(u(1), 'in'); assert.equal(u(3), 'unknown'); assert.equal(u(0), 'unknown');
 });
 
 test('INSERT translation, rotation, base point', () => {
@@ -337,4 +337,19 @@ test('SPLINE with unit weights and no handle imports as non-rational', () => {
   const r = importDxf(dxf([sp]));
   assert.equal(r.entities.length, 1);
   assert.deepEqual(r.skipped, {});
+});
+
+test('paper space entities (group 67 = 1) are skipped as PAPER_SPACE', () => {
+  const r = importDxf(dxf([
+    LINE(0, 0, 3, 0),
+    [...LINE(0, 0, 10, 0), [67, 1]],
+    [...INSERT('S', 0, 0, 1, 1, 0), [67, 1]],
+  ], { blocks: [block('S', [LINE(0, 0, 1, 0)])] }));
+  assert.equal(r.entities.length, 1);
+  near(total(r), 3);
+  assert.deepEqual(r.skipped, { PAPER_SPACE: 2 });
+});
+
+test('$INSUNITS 6 is meters', () => {
+  assert.equal(importDxf(dxf([LINE(0, 0, 1, 0)], { units: 6 })).units, 'm');
 });

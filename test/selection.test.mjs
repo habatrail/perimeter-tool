@@ -15,6 +15,7 @@ test('unitToInches table', () => {
   near(unitToInches('mm'), 1 / 25.4);
   near(unitToInches('cm'), 1 / 2.54);
   near(unitToInches('pt'), 1 / 72);
+  near(unitToInches('m'), 1 / 0.0254);
   assert.equal(unitToInches('unknown'), 1);
 });
 

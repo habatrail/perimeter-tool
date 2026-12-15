@@ -1,7 +1,7 @@
 // Selection math: totals, unit conversion, endpoint connectivity. Pure ES module.
 import { entityLength, entityPoints } from './geometry.js';
 
-const UNIT_IN = { in: 1, ft: 12, mm: 1 / 25.4, cm: 1 / 2.54, pt: 1 / 72, unknown: 1 };
+const UNIT_IN = { in: 1, ft: 12, mm: 1 / 25.4, cm: 1 / 2.54, m: 1 / 0.0254, pt: 1 / 72, unknown: 1 };
 
 export function unitToInches(unit) {
   return UNIT_IN[unit] ?? 1;
