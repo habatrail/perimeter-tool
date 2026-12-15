@@ -8,5 +8,8 @@
   },
   "dependencies": {
     "dxf-parser": "^1.1.2"
+  },
+  "devDependencies": {
+    "pdfjs-dist": "^6.5.438"
   }
 }
