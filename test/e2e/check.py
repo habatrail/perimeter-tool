@@ -200,10 +200,20 @@ with sync_playwright() as p:
     page.click('#btnAll')
     check('rescaled select-all uses new scale', text(page, 'totIn') == f'{expect * 6:.3f}', text(page, 'totIn'))
     check('size rescaled', text(page, 'sizeIn') == '60.000 x 90.000 in', text(page, 'sizeIn'))
-    # unit override: say drawing is mm (factor stays 6)
+    # unit change after calibration keeps the calibrated total (factor adjusted)
     page.select_option('#unitSelect', 'mm')
-    check('unit override mm', text(page, 'totIn') == f'{expect * 6 / 25.4:.3f}', text(page, 'totIn'))
+    check('calibrate then change unit keeps total', text(page, 'totIn') == f'{expect * 6:.3f}', text(page, 'totIn'))
+    check('factor adjusted to 152.4', page.input_value('#factorInput') == '152.4', page.input_value('#factorInput'))
+    check('factor adjusted status', text(page, 'scaleStatus') == 'Scale kept from calibration, factor adjusted to 152.4.',
+          text(page, 'scaleStatus'))
+    page.select_option('#unitSelect', 'in')
+    check('unit back to in keeps total and factor 6', text(page, 'totIn') == f'{expect * 6:.3f}'
+          and page.input_value('#factorInput') == '6', text(page, 'totIn'))
+    # uncalibrated (factor 1): unit override applies as-is
     page.click('#btnResetScale')
+    page.select_option('#unitSelect', 'mm')
+    check('uncalibrated unit override mm', text(page, 'totIn') == f'{expect / 25.4:.3f}'
+          and page.input_value('#factorInput') == '1', text(page, 'totIn'))
     page.select_option('#unitSelect', 'in')
     page.fill('#factorInput', '2'); page.press('#factorInput', 'Enter')
     check('manual factor 2', text(page, 'totIn') == f'{expect * 2:.3f}', text(page, 'totIn'))

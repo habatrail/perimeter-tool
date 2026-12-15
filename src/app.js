@@ -3,7 +3,7 @@ import { entityLength, entityPoints } from './geometry.js';
 import { importDxf } from './dxf.js';
 import { importPdf } from './pdf.js';
 import {
-  computeTotal, connectedIds, connectTolerance, unitToInches, factorFromReal,
+  computeTotal, connectedIds, connectTolerance, unitToInches, factorFromReal, factorForUnitChange,
 } from './selection.js';
 
 /* global __PDFJS_BASE__ */
@@ -421,7 +421,16 @@ function updatePanel() {
   $('factorInput').value = String(+S.factor.toPrecision(10));
 }
 
-$('unitSelect').onchange = () => { S.unit = $('unitSelect').value; updatePanel(); };
+$('unitSelect').onchange = () => {
+  const next = $('unitSelect').value;
+  const f = factorForUnitChange(S.factor, S.unit, next);
+  if (f !== S.factor) {
+    S.factor = f;
+    $('scaleStatus').textContent = `Scale kept from calibration, factor adjusted to ${+f.toPrecision(8)}.`;
+  }
+  S.unit = next;
+  updatePanel();
+};
 $('factorInput').onchange = () => {
   const v = parseFloat($('factorInput').value);
   if (v > 0 && Number.isFinite(v)) { S.factor = v; $('scaleStatus').textContent = ''; }

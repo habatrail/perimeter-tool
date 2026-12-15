@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  computeTotal, connectedIds, unitToInches, entityEndpoints, connectTolerance,
+  computeTotal, connectedIds, unitToInches, entityEndpoints, connectTolerance, factorFromReal,
 } from '../src/selection.js';
 import { importDxf } from '../src/dxf.js';
 
@@ -128,4 +128,20 @@ test('factorFromReal: 10-unit line in "in" that is really 5 ft gives factor 6', 
   near(computeTotal(ents, new Set(['a']), ipu).inches, 8);
   assert.ok(Number.isNaN(factorFromReal(0, 'in', 5, 'in')));
   assert.ok(Number.isNaN(factorFromReal(10, 'in', -1, 'in')));
+});
+
+test('factorForUnitChange keeps inchesPerUnit after calibration', async () => {
+  const { factorForUnitChange } = await import('../src/selection.js');
+  const ents = [L('a', 0, 0, 10, 0)];
+  const sel = new Set(['a']);
+  // calibrate 10-unit line (in) to 5 ft: factor 6, total 60 in
+  const f = factorFromReal(10, 'in', 5, 'ft');
+  near(computeTotal(ents, sel, unitToInches('in') * f).inches, 60);
+  const f2 = factorForUnitChange(f, 'in', 'mm');
+  near(f2, 6 * 25.4);
+  near(computeTotal(ents, sel, unitToInches('mm') * f2).inches, 60);
+  // factor 1 means not calibrated: unit change applies as-is
+  assert.equal(factorForUnitChange(1, 'in', 'mm'), 1);
+  // same unit is a no-op
+  assert.equal(factorForUnitChange(6, 'ft', 'ft'), 6);
 });
