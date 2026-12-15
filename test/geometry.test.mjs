@@ -52,3 +52,29 @@ test('rational quadratic spline quarter circle approx', () => {
   const e = { ...base, type: 'spline', degree: 2, controlPoints: [[1, 0], [1, 1], [0, 1]], knots: [0, 0, 0, 1, 1, 1], weights: [1, w, 1] };
   near(entityLength(e), Math.PI / 2, 1e-4);
 });
+
+// ---- final review fixes ----
+const poly = (pts) => ({ ...base, type: 'poly', closed: false, points: pts });
+test('bulge +1 on (0,0)->(2,0) passes (1,-1); bulge -1 passes (1,1)', () => {
+  for (const [b, my] of [[1, -1], [-1, 1]]) {
+    const pts = entityPoints(poly([{ x: 0, y: 0, bulge: b }, { x: 2, y: 0, bulge: 0 }]));
+    const mid = pts[(pts.length - 1) / 2];
+    near(mid[0], 1, 1e-12); near(mid[1], my, 1e-12);
+  }
+});
+test('zero-chord bulge segment gives finite points', () => {
+  const pts = entityPoints(poly([{ x: 1, y: 1, bulge: 0.5 }, { x: 1, y: 1, bulge: 0 }, { x: 3, y: 1, bulge: 0 }]));
+  assert.ok(pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)), JSON.stringify(pts));
+});
+test('non-finite arc angles do not hang', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const url = new URL('../src/geometry.js', import.meta.url).href;
+  const code = `import { entityLength, entityPoints } from ${JSON.stringify(url)};
+    for (const [s, e] of [[NaN, 1], [0, Infinity], [-1e300, 0]]) {
+      const a = { id: 'a', layer: '0', type: 'arc', cx: 0, cy: 0, r: 1, start: s, end: e };
+      entityLength(a); entityPoints(a);
+    }
+    console.log('done');`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { timeout: 5000, encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), 'done', `timed out or failed: ${r.signal || r.stderr}`);
+});

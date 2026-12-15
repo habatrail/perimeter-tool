@@ -4,10 +4,14 @@ const SAMPLES = 256; // per segment, numeric entities
 
 const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
+// CCW sweep from start to end, in [0, 2pi] (exactly 2pi kept, a full turn).
+// Non-finite angles give 0 instead of looping forever.
 function sweep(start, end) {
   let s = end - start;
-  while (s < 0) s += TWO_PI;
-  return s;
+  if (!Number.isFinite(s)) return 0;
+  if (s < 0) { s %= TWO_PI; if (s < 0) s += TWO_PI; }
+  else if (s > TWO_PI) s %= TWO_PI;
+  return s + 0; // no -0
 }
 
 function polylineLength(pts) {
@@ -26,9 +30,9 @@ export function bulgeArcLength(p1, p2, bulge) {
 
 // Points along a bulge segment, excluding the start point, including the end.
 function bulgePoints(p1, p2, bulge, n) {
-  if (!bulge) return [[p2.x, p2.y]];
-  const theta = 4 * Math.atan(bulge); // signed, negative = clockwise
   const chord = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  if (!bulge || !chord) return [[p2.x, p2.y]];
+  const theta = 4 * Math.atan(bulge); // signed, negative = clockwise
   const r = chord / (2 * Math.sin(Math.abs(theta) / 2));
   const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
   const d = r * Math.cos(Math.abs(theta) / 2) * (bulge > 0 ? 1 : -1);
