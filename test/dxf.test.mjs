@@ -304,3 +304,37 @@ test('polyface and polygon-mesh POLYLINEs are skipped as POLYLINE_MESH', () => {
   near(total(r), 2);
   assert.deepEqual(r.skipped, { POLYLINE_MESH: 2 });
 });
+
+const W = Math.SQRT1_2;
+const quarterNurbs = (handle) => [[0, 'SPLINE'], ...(handle ? [[5, handle]] : []), [8, '0'], [70, 12], [71, 2], [72, 6], [73, 3],
+  [40, 0], [40, 0], [40, 0], [40, 1], [40, 1], [40, 1],
+  [10, 1], [20, 0], [30, 0], [41, 1], [10, 1], [20, 1], [30, 0], [41, W], [10, 0], [20, 1], [30, 0], [41, 1]];
+
+test('rational SPLINE weights are recovered by handle: quarter circle r=1 is pi/2', () => {
+  const r = importDxf(dxf([quarterNurbs('2A')]));
+  assert.equal(r.entities.length, 1);
+  assert.deepEqual(r.entities[0].weights, [1, W, 1]);
+  near(total(r), Math.PI / 2, 1e-4);
+  assert.deepEqual(r.skipped, {});
+});
+
+test('rational SPLINE inside an inserted block keeps its weights', () => {
+  const t = dxf([INSERT('Q', 0, 0, 2, 2, 0), INSERT('Q', 10, 0, 1, 1, 0)], { blocks: [block('Q', [quarterNurbs('3B')])] });
+  const r = importDxf(t);
+  assert.equal(r.entities.length, 2);
+  near(total(r), 3 * Math.PI / 2, 1e-4);
+});
+
+test('SPLINE with non-unit weights but no handle is skipped as SPLINE_WEIGHTS_UNKNOWN', () => {
+  const r = importDxf(dxf([quarterNurbs(null), LINE(0, 0, 1, 0)]));
+  assert.equal(r.entities.length, 1);
+  assert.equal(r.entities[0].type, 'line');
+  assert.deepEqual(r.skipped, { SPLINE_WEIGHTS_UNKNOWN: 1 });
+});
+
+test('SPLINE with unit weights and no handle imports as non-rational', () => {
+  const sp = quarterNurbs(null).map(([c, v]) => (c === 41 ? [41, 1] : [c, v]));
+  const r = importDxf(dxf([sp]));
+  assert.equal(r.entities.length, 1);
+  assert.deepEqual(r.skipped, {});
+});

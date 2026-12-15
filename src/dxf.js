@@ -20,9 +20,10 @@
 // unaffected; its position and an ellipse's direction then may be wrong). Only
 // normals of +/-Z are handled; INSERT extrusion is ignored.
 //
-// Known limitation: dxf-parser does not provide SPLINE weights (group 41), so
-// rational splines import as non-rational (slightly off); fit-point-only splines
-// are skipped.
+// SPLINE weights: dxf-parser drops group 41, so importDxf recovers them from the
+// raw text per SPLINE handle (scanRaw). A SPLINE with non-unit weights but no
+// handle is skipped and counted as SPLINE_WEIGHTS_UNKNOWN. Fit-point-only
+// splines are skipped.
 import DxfParser from 'dxf-parser';
 import { entityPoints } from './geometry.js';
 
@@ -123,7 +124,11 @@ function ocsFlipped(e, ocs) {
   return false;
 }
 
-function convert(e, M0, base, ocs) {
+// Returned by convert for a rational SPLINE whose weights could not be recovered.
+const SKIP_WEIGHTS = 'SPLINE_WEIGHTS_UNKNOWN';
+const splineKey = (cps) => cps.map(p => `${p.x},${p.y}`).join(';');
+
+function convert(e, M0, base, ocs, splines) {
   const flip = ocsFlipped(e, ocs);
   // ELLIPSE geometry is already WCS; its normal only reverses the minor axis.
   const M = flip && e.type !== 'ELLIPSE' ? mul(M0, FLIP_X) : M0;
@@ -181,11 +186,16 @@ function convert(e, M0, base, ocs) {
     case 'SPLINE': {
       const cps = e.controlPoints;
       if (!cps || cps.length < 2 || !e.knotValues) return null;
+      const h = typeof e.handle === 'string' ? e.handle.toUpperCase() : null;
+      const w = h ? splines.weights?.[h] : undefined;
+      if ((w && w.length !== cps.length) || (!h && splines.unknown?.has(splineKey(cps)))) {
+        return SKIP_WEIGHTS;
+      }
       const out = {
         ...base, type: 'spline', degree: e.degreeOfSplineCurve,
         controlPoints: cps.map(p => apply(M, p.x, p.y)), knots: e.knotValues.slice(),
       };
-      if (e.weights) out.weights = e.weights.slice();
+      if (w) out.weights = w.slice();
       return out;
     }
     default: return null;
@@ -204,7 +214,9 @@ function boundsOf(entities) {
   return { minX, minY, maxX, maxY };
 }
 
-export function importDxfFromParsed(parsed, ocs = {}) {
+// splines: {weights: {HANDLE: [w...]}, unknown: Set of control-point keys of
+// handle-less SPLINEs with non-unit weights}, as returned by scanRaw.
+export function importDxfFromParsed(parsed, ocs = {}, splines = {}) {
   const blocks = parsed.blocks || {};
   const entities = [];
   const skipped = {};
@@ -226,8 +238,9 @@ export function importDxfFromParsed(parsed, ocs = {}) {
         continue;
       }
       if (e.type === 'POLYLINE' && (e.isPolyfaceMesh || e.is3dPolygonMesh)) { skip('POLYLINE_MESH'); continue; }
-      const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' }, ocs);
-      if (out) { entities.push(out); nextId++; } else skip(e.type);
+      const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' }, ocs, splines);
+      if (out === SKIP_WEIGHTS) skip(SKIP_WEIGHTS);
+      else if (out) { entities.push(out); nextId++; } else skip(e.type);
     }
   };
   walk(parsed.entities, IDENT, 0, []);
@@ -236,23 +249,46 @@ export function importDxfFromParsed(parsed, ocs = {}) {
   return { entities, units, bounds: boundsOf(entities), skipped };
 }
 
-// Raw-text pre-scan: {HANDLE: extrusionZ} for entities that have both a handle
-// (code 5) and a nonzero Z extrusion (code 230).
-export function scanExtrusions(text) {
+// Raw-text pre-scan for data dxf-parser drops:
+//  ocs: {HANDLE: extrusionZ} for entities with a handle (code 5) and a nonzero
+//       Z extrusion (code 230).
+//  splines.weights: {HANDLE: [w...]} for SPLINEs whose weights (code 41) are not
+//       all 1.
+//  splines.unknown: control-point keys of handle-less SPLINEs with non-unit
+//       weights; those cannot be matched reliably and are skipped.
+export function scanRaw(text) {
   const lines = text.split(/\r?\n/);
-  const out = {};
-  let handle = null, z = null;
-  const flush = () => { if (handle && z !== null && z !== 0) out[handle] = z; handle = null; z = null; };
+  const ocs = {};
+  const splines = { weights: {}, unknown: new Set() };
+  let type = null, handle = null, z = null, weights = [], cps = [], x = null;
+  const flush = () => {
+    if (handle && z !== null && z !== 0) ocs[handle] = z;
+    if (type === 'SPLINE' && weights.some(w => w !== 1)) {
+      if (handle) splines.weights[handle] = weights;
+      else splines.unknown.add(splineKey(cps));
+    }
+    handle = null; z = null; weights = []; cps = []; x = null;
+  };
   for (let i = 0; i + 1 < lines.length; i += 2) {
     const code = parseInt(lines[i], 10), val = lines[i + 1].trim();
-    if (code === 0) flush();
+    if (code === 0) { flush(); type = val; }
     else if (code === 5 && handle === null) handle = val.toUpperCase();
     else if (code === 230) z = parseFloat(val);
+    else if (type === 'SPLINE') {
+      if (code === 41) weights.push(parseFloat(val));
+      else if (code === 10) x = parseFloat(val);
+      else if (code === 20 && x !== null) { cps.push({ x, y: parseFloat(val) }); x = null; }
+    }
   }
   flush();
-  return out;
+  return { ocs, splines };
+}
+
+export function scanExtrusions(text) {
+  return scanRaw(text).ocs;
 }
 
 export function importDxf(text, ParserClass = DxfParser) {
-  return importDxfFromParsed(new ParserClass().parseSync(text), scanExtrusions(text));
+  const { ocs, splines } = scanRaw(text);
+  return importDxfFromParsed(new ParserClass().parseSync(text), ocs, splines);
 }
