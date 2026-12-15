@@ -26,10 +26,15 @@ export function computeTotal(entities, selectedIds, inchesPerUnit) {
   return { count, inches, feet: inches / 12, mm: inches * 25.4 };
 }
 
-export function connectTolerance(bounds) {
+// Endpoint match tolerance in drawing units: 0.001 in (so DXFs written to 3-4
+// decimals still connect), at least 1e-6 of the bounds diagonal, and never
+// more than 1e-3 of it. inchesPerUnit is the effective scale (unit x factor).
+export function connectTolerance(bounds, inchesPerUnit) {
   if (!bounds) return 1e-9;
   const d = Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
-  return d > 0 ? d * 1e-6 : 1e-9;
+  if (!(d > 0)) return 1e-9;
+  const floor = inchesPerUnit > 0 && Number.isFinite(inchesPerUnit) ? 1e-3 / inchesPerUnit : 0;
+  return Math.min(Math.max(1e-6 * d, floor), 1e-3 * d);
 }
 
 export function entityEndpoints(e) {

@@ -73,10 +73,46 @@ test('entityEndpoints: line and arc', () => {
   near(s[0], 1); near(s[1], 0); near(e[0], -1); near(e[1], 0, 1e-12);
 });
 
-test('connectTolerance is 1e-6 of bounds diagonal', () => {
-  near(connectTolerance({ minX: 0, minY: 0, maxX: 3, maxY: 4 }), 5e-6);
-  assert.ok(connectTolerance(null) > 0);
+test('connectTolerance = min(max(1e-6 diag, 0.001 in in drawing units), 1e-3 diag)', () => {
+  const b = (w, h) => ({ minX: 0, minY: 0, maxX: w, maxY: h });
+  // 5 in diagonal: 0.001 in floor wins over 5e-6
+  near(connectTolerance(b(3, 4), 1), 1e-3);
+  // mm drawing: 0.001 in = 0.0254 mm
+  near(connectTolerance(b(300, 400), 1 / 25.4), 0.0254);
+  // huge drawing: 1e-6 diag wins
+  near(connectTolerance(b(3e4, 4e4), 1), 5e-2);
+  // tiny drawing: capped at 1e-3 diag
+  near(connectTolerance(b(0.3, 0.4), 1), 5e-4);
+  // calibrated scale counts: factor 10 on inches, 0.001 in = 1e-4 units
+  near(connectTolerance(b(30, 40), 10), 1e-4);
+  assert.ok(connectTolerance(null, 1) > 0);
 });
+
+// Reviewer repro: arc (6-decimal angles) joined by two lines to a base line,
+// coordinates written to 3 or 4 decimals.
+function roundedDxf(dec, size) {
+  const f = v => v.toFixed(dec);
+  const r = size / 4, cx = size / 2, cy = size / 2, rad = Math.PI / 180;
+  const p1 = [cx + r * Math.cos(30 * rad), cy + r * Math.sin(30 * rad)];
+  const p2 = [cx + r * Math.cos(150 * rad), cy + r * Math.sin(150 * rad)];
+  const body = ['0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '1', '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'ARC', '8', '0', '10', f(cx), '20', f(cy), '40', f(r), '50', (30).toFixed(6), '51', (150).toFixed(6),
+    '0', 'LINE', '8', '0', '10', f(p1[0]), '20', f(p1[1]), '11', f(size), '21', '0',
+    '0', 'LINE', '8', '0', '10', f(p2[0]), '20', f(p2[1]), '11', '0', '21', '0',
+    '0', 'LINE', '8', '0', '10', '0', '20', '0', '11', f(size), '21', '0',
+    '0', 'ENDSEC', '0', 'EOF'];
+  return body.join('\n');
+}
+for (const size of [2, 24]) {
+  for (const dec of [3, 4]) {
+    test(`connect: ${size} in drawing at ${dec} decimals connects all 4 entities`, () => {
+      const d = importDxf(roundedDxf(dec, size));
+      const tol = connectTolerance(d.bounds, unitToInches(d.units));
+      assert.equal(connectedIds(d.entities, '2', tol).size, 4);
+    });
+  }
+}
 
 test('connectedIds walks endpoint chains, not crossing gaps', () => {
   const ents = [

@@ -380,7 +380,7 @@ $('btnInvert').onclick = () => {
 $('btnConnected').onclick = () => {
   if (!S.doc || !S.selected.size) return;
   const vis = visibleEntities();
-  const tol = connectTolerance(S.doc.bounds);
+  const tol = connectTolerance(S.doc.bounds, inchesPerUnit());
   const out = new Set();
   for (const id of S.selected) {
     if (out.has(id)) continue;
