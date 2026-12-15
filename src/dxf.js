@@ -20,6 +20,19 @@
 // unaffected; its position and an ellipse's direction then may be wrong). Only
 // normals of +/-Z are handled; INSERT extrusion is ignored.
 //
+// Annotations: TEXT, MTEXT, SOLID and DIMENSION are returned in a separate
+// `annotations` list (never in entities, bounds or skipped). A DIMENSION draws its
+// anonymous block (already in WCS, so walked with the current transform and no
+// block base point), or, if the block is missing, its text at middleOfText.
+// Block contents on layer 0 take the DIMENSION's layer. Items:
+//   {kind:'stroke', points:[[x,y]...], layer}   sampled lines, arcs, polys
+//   {kind:'fill', points:[[x,y]...], layer}     SOLID, corners in order 0,1,3,2
+//   {kind:'text', x, y, height, rotation, text, halign, valign, layer}
+// rotation is radians CCW; halign 'left'|'center'|'right'; valign
+// 'baseline'|'bottom'|'middle'|'top'. Text is placed from the transformed
+// baseline vector and never mirrored: under a mirror it reads left to right and
+// its alignment is swapped so it occupies the mirrored box.
+//
 // SPLINE weights: dxf-parser drops group 41, so importDxf recovers them from the
 // raw text per SPLINE handle (scanRaw). A SPLINE with non-unit weights but no
 // handle is skipped and counted as SPLINE_WEIGHTS_UNKNOWN. Fit-point-only
@@ -202,6 +215,131 @@ function convert(e, M0, base, ocs, splines) {
   }
 }
 
+// ---------- annotations ----------
+const SYMBOLS = { c: 'Ø', d: '°', p: '±', '%': '%', u: '', o: '', k: '' };
+
+// Measured value for "<>": 3 decimals, trailing zeros trimmed.
+const fmtMeasured = (v) => String(+v.toFixed(3) + 0);
+
+// DXF text to plain text. %% codes always; MTEXT backslash codes, braces and
+// ^ controls when mtext is set; "<>" replaced by `measured` when it is finite.
+export function plainText(raw, { mtext = false, measured } = {}) {
+  let s = String(raw ?? '');
+  if (Number.isFinite(measured)) s = s.replace(/<>/g, fmtMeasured(measured));
+  s = s.replace(/%%(\d{3}|[cdpuok%])/gi, (m, c) =>
+    (c.length === 3 ? String.fromCharCode(+c) : SYMBOLS[c.toLowerCase()]));
+  if (!mtext) return s;
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === '{' || c === '}') { i++; continue; }
+    if (c === '^' && i + 1 < s.length) { // caret controls: ^J newline, ^I tab
+      const n = s[i + 1];
+      out += n === 'J' ? '\n' : n === 'I' ? ' ' : n === ' ' ? '^' : '';
+      i += 2; continue;
+    }
+    if (c !== '\\' || i + 1 >= s.length) { out += c; i++; continue; }
+    const n = s[i + 1];
+    const toSemi = () => { const j = s.indexOf(';', i + 2); return j < 0 ? s.length : j + 1; };
+    if (n === 'P' || n === 'X' || n === 'N') { out += '\n'; i += 2; }
+    else if (n === '~') { out += ' '; i += 2; }
+    else if (n === '\\' || n === '{' || n === '}') { out += n; i += 2; }
+    else if (n === 'U' && /^\+[0-9a-fA-F]{4}/.test(s.slice(i + 2, i + 7))) {
+      out += String.fromCharCode(parseInt(s.slice(i + 3, i + 7), 16)); i += 7;
+    } else if (n === 'S') { // stacked fraction a/b, a^b, a#b
+      const j = toSemi();
+      out += s.slice(i + 2, s[j - 1] === ';' ? j - 1 : j).replace(/[\^#]/g, '/').replace(/\s*\/\s*/g, '/').trim();
+      i = j;
+    } else if ('LlOoKk'.includes(n)) i += 2;
+    else if ('fFHhCcTQWApa'.includes(n)) i = toSemi();
+    else { out += n; i += 2; }
+  }
+  return out;
+}
+
+const HALIGN = ['left', 'center', 'right'];
+const VALIGN = ['baseline', 'bottom', 'middle', 'top'];
+const SWAP_H = { left: 'right', right: 'left', center: 'center' };
+const SWAP_V = { top: 'baseline', baseline: 'top', bottom: 'top', middle: 'middle' };
+
+// Text item at local (x, y), rotation r (radians), height h, through M.
+function placeText(M, x, y, r, h, text, halign, valign, layer) {
+  if (!text || !(h > 0)) return null;
+  const [px, py] = apply(M, x, y);
+  const [ux, uy] = applyVec(M, Math.cos(r), Math.sin(r));
+  const ul = Math.hypot(ux, uy);
+  const d = det(M);
+  if (!ul || !d) return null;
+  let rot = Math.atan2(uy, ux);
+  if (d < 0) {
+    // Mirrored: keep the baseline and flip the box across it, or reverse the
+    // baseline and flip the box along it, whichever reads left to right
+    // (or bottom to top when vertical).
+    const readable = (a) => { const c = Math.cos(a), s = Math.sin(a); return c > 1e-9 || (Math.abs(c) <= 1e-9 && s > 0); };
+    if (readable(rot)) valign = SWAP_V[valign];
+    else { rot += Math.PI; halign = SWAP_H[halign]; }
+    rot = Math.atan2(Math.sin(rot), Math.cos(rot));
+  }
+  return { kind: 'text', x: px, y: py, height: h * Math.abs(d) / ul, rotation: rot, text, halign, valign, layer };
+}
+
+function textEntity(e, M, layer, measured, ocs) {
+  const flip = typeof e.handle === 'string' && ocs[e.handle.toUpperCase()] < 0; // TEXT is OCS, MTEXT is WCS
+  if (e.type === 'TEXT') {
+    const sp = e.startPoint, ep = e.endPoint;
+    if (!sp) return null;
+    const text = plainText(e.text, { measured });
+    let r = (e.rotation || 0) * Math.PI / 180;
+    const ha = e.halign || 0, va = e.valign || 0;
+    let x = sp.x, y = sp.y, h = 'left', v = 'baseline';
+    if (ep && (ha || va)) {
+      if (ha === 3 || ha === 5) { // aligned / fit: centered between the two points
+        x = (sp.x + ep.x) / 2; y = (sp.y + ep.y) / 2; h = 'center';
+        if (ep.x !== sp.x || ep.y !== sp.y) r = Math.atan2(ep.y - sp.y, ep.x - sp.x);
+      } else if (ha === 4) { x = ep.x; y = ep.y; h = 'center'; v = 'middle'; }
+      else { x = ep.x; y = ep.y; h = HALIGN[ha] || 'left'; v = VALIGN[va] || 'baseline'; }
+    }
+    return placeText(flip ? mul(M, FLIP_X) : M, x, y, r, e.textHeight, text, h, v, layer);
+  }
+  // MTEXT: WCS direction vector wins over rotation
+  const p = e.position;
+  if (!p) return null;
+  const dv = e.directionVector;
+  const r = dv && (dv.x || dv.y) ? Math.atan2(dv.y, dv.x) : (e.rotation || 0) * Math.PI / 180;
+  const a = Math.min(9, Math.max(1, e.attachmentPoint || 1)) - 1;
+  const text = plainText(e.text, { mtext: true, measured });
+  return placeText(M, p.x, p.y, r, e.height, text, HALIGN[a % 3], ['top', 'middle', 'bottom'][Math.floor(a / 3)], layer);
+}
+
+function solidFill(e, M, layer, ocs) {
+  const p = e.points;
+  if (!p || p.length < 3) return null;
+  const flip = e.extrusionDirection?.z < 0 || (typeof e.handle === 'string' && ocs[e.handle.toUpperCase()] < 0);
+  const MM = flip ? mul(M, FLIP_X) : M;
+  const q = [p[0], p[1], p[3] || p[2], p[2]];
+  return { kind: 'fill', points: q.map(v => apply(MM, v.x, v.y)), layer };
+}
+
+// Measured value for a DIMENSION's "<>": angular in degrees.
+function dimMeasured(e) {
+  const v = e.actualMeasurement;
+  if (!Number.isFinite(v)) return undefined;
+  const t = (e.dimensionType || 0) & 7;
+  return t === 2 || t === 5 ? v * 180 / Math.PI : v;
+}
+
+function dimFallbackText(e, measured) {
+  const raw = e.text;
+  if (raw === ' ') return ''; // suppressed
+  if (!raw) {
+    if (measured === undefined) return '';
+    const t = (e.dimensionType || 0) & 7;
+    const pre = t === 3 ? 'Ø' : t === 4 ? 'R' : '';
+    return pre + fmtMeasured(measured) + (t === 2 || t === 5 ? '°' : '');
+  }
+  return plainText(raw, { mtext: true, measured });
+}
+
 function boundsOf(entities) {
   if (!entities.length) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -219,35 +357,64 @@ function boundsOf(entities) {
 export function importDxfFromParsed(parsed, ocs = {}, splines = {}) {
   const blocks = parsed.blocks || {};
   const entities = [];
+  const annotations = [];
   const skipped = {};
   let nextId = 1;
   const skip = (t) => { skipped[t] = (skipped[t] || 0) + 1; };
+  const addAnn = (a) => { if (a) annotations.push(a); };
+  const dimTxt = parsed.header?.$DIMTXT > 0 ? parsed.header.$DIMTXT : 0.18; // AutoCAD default
 
-  const walk = (list, M, depth, stack) => {
+  // ann: null for model geometry, or {layer, measured} inside a DIMENSION block,
+  // where everything drawable becomes annotation and nothing is counted skipped.
+  const walk = (list, M, depth, stack, ann) => {
     for (const e of list || []) {
-      if (e.inPaperSpace) { skip('PAPER_SPACE'); continue; } // layout sheet, not model geometry
+      if (e.inPaperSpace) { if (!ann) skip('PAPER_SPACE'); continue; } // layout sheet, not model geometry
+      const layer = ann && (e.layer ?? '0') === '0' ? ann.layer : (e.layer ?? '0');
       if (e.type === 'INSERT') {
         const blk = blocks[e.name];
-        if (!blk || depth > 16 || stack.includes(e.name)) { skip('INSERT'); continue; }
+        if (!blk || depth > 16 || stack.includes(e.name)) { if (!ann) skip('INSERT'); continue; }
         const cols = Math.max(1, e.columnCount || 1), rows = Math.max(1, e.rowCount || 1);
+        const sub = ann && { ...ann, layer };
         for (let r = 0; r < rows; r++) {
           for (let c = 0; c < cols; c++) {
             const IM = insertMatrix(e, blk.position, c * (e.columnSpacing || 0), r * (e.rowSpacing || 0));
-            walk(blk.entities, mul(M, IM), depth + 1, [...stack, e.name]);
+            walk(blk.entities, mul(M, IM), depth + 1, [...stack, e.name], sub);
           }
         }
         continue;
       }
-      if (e.type === 'POLYLINE' && (e.isPolyfaceMesh || e.is3dPolygonMesh)) { skip('POLYLINE_MESH'); continue; }
-      const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' }, ocs, splines);
+      if (e.type === 'DIMENSION') {
+        const measured = dimMeasured(e);
+        const blk = e.block && blocks[e.block];
+        if (blk && depth <= 16 && !stack.includes(e.block)) {
+          // block contents are already in WCS: current transform, no base point
+          walk(blk.entities, M, depth + 1, [...stack, e.block], { layer, measured });
+        } else if (e.middleOfText) {
+          // dxf-parser keeps no text height or rotation: header DIMTXT, horizontal
+          addAnn(placeText(M, e.middleOfText.x, e.middleOfText.y, 0, dimTxt,
+            dimFallbackText(e, measured), 'center', 'middle', layer));
+        }
+        continue;
+      }
+      if (e.type === 'TEXT' || e.type === 'MTEXT') {
+        addAnn(textEntity(e, M, layer, ann?.measured, ocs));
+        continue;
+      }
+      if (e.type === 'SOLID') { addAnn(solidFill(e, M, layer, ocs)); continue; }
+      if (e.type === 'POLYLINE' && (e.isPolyfaceMesh || e.is3dPolygonMesh)) { if (!ann) skip('POLYLINE_MESH'); continue; }
+      const out = convert(e, M, { id: String(nextId), layer }, ocs, splines);
+      if (ann) {
+        if (out && out !== SKIP_WEIGHTS) annotations.push({ kind: 'stroke', points: entityPoints(out), layer });
+        continue;
+      }
       if (out === SKIP_WEIGHTS) skip(SKIP_WEIGHTS);
       else if (out) { entities.push(out); nextId++; } else skip(e.type);
     }
   };
-  walk(parsed.entities, IDENT, 0, []);
+  walk(parsed.entities, IDENT, 0, [], null);
 
   const units = UNITS[parsed.header?.$INSUNITS] || 'unknown';
-  return { entities, units, bounds: boundsOf(entities), skipped };
+  return { entities, units, bounds: boundsOf(entities), skipped, annotations };
 }
 
 // Raw-text pre-scan for data dxf-parser drops:
