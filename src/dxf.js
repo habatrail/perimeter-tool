@@ -251,7 +251,7 @@ export function plainText(raw, { mtext = false, measured } = {}) {
       out += s.slice(i + 2, s[j - 1] === ';' ? j - 1 : j).replace(/[\^#]/g, '/').replace(/\s*\/\s*/g, '/').trim();
       i = j;
     } else if ('LlOoKk'.includes(n)) i += 2;
-    else if ('fFHhCcTQWApa'.includes(n)) i = toSemi();
+    else if ('fFHCcTQWAp'.includes(n)) i = toSemi(); // font, height, color, tracking, oblique, width, align, paragraph
     else { out += n; i += 2; }
   }
   return out;
