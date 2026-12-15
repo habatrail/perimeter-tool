@@ -67,7 +67,9 @@ circle = (f'336 400 m 336 {400 + k} {300 + k} 436 300 436 c '
 page1 = f'100 100 144 72 re S {circle}'.encode('latin1')
 # Page 2: only an inline image, no vector paths.
 page2 = b'q 100 0 0 100 100 100 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00 EI Q'
-PDF = make_pdf([(page1, '<< >>'), (page2, '<< >>')])
+# Page 3: many short strokes, slow to import (used for the page-change race).
+page3 = ''.join(f'{i % 500 + 50} {i // 500 + 50} m {i % 500 + 51} {i // 500 + 50} l S\n' for i in range(60000)).encode('latin1')
+PDF = make_pdf([(page1, '<< >>'), (page2, '<< >>'), (page3, '<< >>')])
 PDF_PATH = os.path.join(OUT, 'two-page.pdf')
 with open(PDF_PATH, 'wb') as f:
     f.write(PDF)
@@ -295,6 +297,32 @@ with sync_playwright() as p:
     check('unknown units note', text(page, 'unitNote') == 'units unknown, assumed inches', text(page, 'unitNote'))
     check('unknown units dropdown in', page.input_value('#unitSelect') == 'in')
 
+    # skipped-entity warnings: paper space, polyface mesh, handle-less weighted spline
+    warn = os.path.join(OUT, 'warnings.dxf')
+    g = lambda *kv: ''.join(f'{c}\n{v}\n' for c, v in zip(kv[::2], kv[1::2]))
+    w = 0.7071067811865476
+    with open(warn, 'w') as f:
+        f.write(g(0, 'SECTION', 2, 'ENTITIES')
+                + g(0, 'LINE', 8, '0', 10, 0, 20, 0, 11, 4, 21, 0)
+                + g(0, 'LINE', 8, '0', 67, 1, 10, 0, 20, 0, 11, 9, 21, 0)
+                + g(0, 'POLYLINE', 8, '0', 66, 1, 10, 0, 20, 0, 70, 64)
+                + g(0, 'VERTEX', 8, '0', 10, 0, 20, 0, 70, 192) + g(0, 'VERTEX', 8, '0', 10, 1, 20, 0, 70, 192)
+                + g(0, 'SEQEND', 8, '0')
+                + g(0, 'SPLINE', 8, '0', 70, 12, 71, 2, 72, 6, 73, 3, 40, 0, 40, 0, 40, 0, 40, 1, 40, 1, 40, 1,
+                    10, 1, 20, 0, 41, 1, 10, 1, 20, 1, 41, w, 10, 0, 20, 1, 41, 1)
+                + g(0, 'TEXT', 8, '0', 10, 0, 20, 0, 40, 1, 1, 'x')
+                + g(0, 'ENDSEC', 0, 'EOF'))
+    page.set_input_files('#fileInput', warn)
+    page.wait_for_function('perimeterTool.state.doc && perimeterTool.state.doc.entities.length === 1')
+    msg = text(page, 'messages')
+    check('warning: unsupported list', 'Skipped unsupported entities: TEXT (1).' in msg, msg)
+    check('warning: paper space', 'Skipped 1 paper space entity. Only model space geometry is measured.' in msg, msg)
+    check('warning: mesh polyline', 'Skipped 1 polyface or mesh polyline' in msg, msg)
+    check('warning: spline weights', 'Skipped 1 spline whose weights could not be read' in msg, msg)
+    check('warning: no raw keys or em dashes', '_' not in msg and '\u2014' not in msg, msg)
+    page.click('#btnAll')
+    check('warnings file total only the model space line', text(page, 'totIn') == '4.000', text(page, 'totIn'))
+
     # DWG rejected
     page.set_input_files('#fileInput', files=[{'name': 'part.dwg', 'mimeType': 'application/octet-stream', 'buffer': b'AC1032'}])
     page.wait_for_timeout(100)
@@ -318,6 +346,15 @@ with sync_playwright() as p:
     msg = text(page, 'messages')
     check('image-only page: No vector lines found + image', 'No vector lines found' in msg and 'image' in msg, msg)
     page.screenshot(path=os.path.join(OUT, 'desktop-pdf-page2.png'))
+    # page-change race: ask for page 3 (slow, 60000 strokes) then page 2 in the same
+    # tick; the last request must win even though page 3 finishes later
+    page.evaluate("""(() => { const s = document.getElementById('pageSelect');
+        s.value = '3'; s.dispatchEvent(new Event('change'));
+        s.value = '2'; s.dispatchEvent(new Event('change')); })()""")
+    page.wait_for_timeout(5000)
+    check('page race: last requested page wins', page.evaluate('perimeterTool.state.pdfPage') == 2
+          and page.input_value('#pageSelect') == '2' and 'No vector lines found' in text(page, 'messages'),
+          f"page {page.evaluate('perimeterTool.state.pdfPage')}, select {page.input_value('#pageSelect')}")
 
     # UI copy has no em dashes
     body = page.evaluate('document.body.innerText')

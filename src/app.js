@@ -5,6 +5,7 @@ import { importPdf } from './pdf.js';
 import {
   computeTotal, connectedIds, connectTolerance, unitToInches, factorFromReal, factorForUnitChange,
 } from './selection.js';
+import { createTicket, describeSkipped } from './uiutil.js';
 
 /* global __PDFJS_BASE__ */
 const PDFJS_BASE = typeof __PDFJS_BASE__ !== 'undefined'
@@ -499,14 +500,9 @@ function renderLayers() {
 }
 
 // ---------- loading ----------
-function describeSkipped(skipped, kind) {
-  const msgs = [];
-  const entries = Object.entries(skipped || {}).filter(([k]) => !(kind === 'pdf' && k === 'IMAGE'));
-  if (entries.length) {
-    msgs.push({ text: 'Skipped unsupported entities: ' + entries.map(([k, n]) => `${k} (${n})`).join(', ') + '.' });
-  }
-  return msgs;
-}
+// Every load takes a ticket; a load whose ticket is no longer current (another
+// page or file was requested meanwhile) is discarded.
+const loadTicket = createTicket();
 
 function showDoc(doc, kind, { keepScale = false } = {}) {
   S.doc = { ...doc, kind };
@@ -549,13 +545,22 @@ function showDoc(doc, kind, { keepScale = false } = {}) {
 }
 
 async function loadPdfPage(page) {
+  const ticket = loadTicket.next();
+  const data = S.pdfData;
   setMessages([{ kind: 'ok', text: 'Loading PDF...' }]);
   let lib;
   try { lib = await loadPdfjs(); } catch {
+    if (!loadTicket.isCurrent(ticket)) return;
     setMessages([{ kind: 'error', text: 'Could not load the PDF reader. Check your internet connection and try again.' }]);
     return;
   }
-  const doc = await importPdf(S.pdfData, lib, { page });
+  if (!loadTicket.isCurrent(ticket)) return;
+  let doc;
+  try { doc = await importPdf(data, lib, { page }); } catch (err) {
+    if (!loadTicket.isCurrent(ticket)) return;
+    throw err;
+  }
+  if (!loadTicket.isCurrent(ticket)) return;
   S.pdfPage = page;
   const keep = S.doc?.kind === 'pdf' && S.pdfLoaded === S.pdfData;
   S.pdfLoaded = S.pdfData;
@@ -588,13 +593,18 @@ async function openFile(file) {
     setMessages([{ kind: 'error', text: `${what} Open a .dxf or .pdf file. For DWG, export the drawing as DXF and open that instead.` }]);
     return;
   }
+  const ticket = loadTicket.next(); // drops any file or PDF page still loading
   try {
     if (ext === 'dxf') {
+      const text = await file.text();
+      if (!loadTicket.isCurrent(ticket)) return;
       $('pageRow').hidden = true;
       S.pdfData = null; S.pdfLoaded = null;
-      showDoc(importDxf(await file.text()), 'dxf');
+      showDoc(importDxf(text), 'dxf');
     } else {
-      S.pdfData = new Uint8Array(await file.arrayBuffer());
+      const data = new Uint8Array(await file.arrayBuffer());
+      if (!loadTicket.isCurrent(ticket)) return;
+      S.pdfData = data;
       $('pageSelect').textContent = '';
       await loadPdfPage(1);
     }
