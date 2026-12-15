@@ -165,9 +165,12 @@ function convert(e, M0, base, ocs) {
     }
     case 'LWPOLYLINE':
     case 'POLYLINE': {
-      if (!e.vertices || e.vertices.length < 2) return null;
+      // Spline-fit POLYLINEs carry their control frame as extra vertices
+      // (flag 16); only the fit vertices are the drawn curve.
+      const verts = (e.vertices || []).filter(v => !v.splineControlPoint);
+      if (verts.length < 2) return null;
       const closed = !!e.shape;
-      let pts = e.vertices.map(v => ({ x: v.x, y: v.y, bulge: v.bulge || 0 }));
+      let pts = verts.map(v => ({ x: v.x, y: v.y, bulge: v.bulge || 0 }));
       if (!sim && pts.some(p => p.bulge)) pts = sampleBulgePoly(pts, closed);
       pts = pts.map(p => {
         const [x, y] = apply(M, p.x, p.y);
@@ -222,6 +225,7 @@ export function importDxfFromParsed(parsed, ocs = {}) {
         }
         continue;
       }
+      if (e.type === 'POLYLINE' && (e.isPolyfaceMesh || e.is3dPolygonMesh)) { skip('POLYLINE_MESH'); continue; }
       const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' }, ocs);
       if (out) { entities.push(out); nextId++; } else skip(e.type);
     }

@@ -277,3 +277,30 @@ test('MINSERT offsets follow the rotated frame, unscaled', () => {
   near(r.entities[1].x1, 0); near(r.entities[1].y1, 10);
   near(r.entities[1].y2, 12);
 });
+
+// ---- final review fixes ----
+const VERTEX = (x, y, fl) => [[0, 'VERTEX'], [8, '0'], [10, x], [20, y], [70, fl]];
+const polyline = (flags, verts) => [[0, 'POLYLINE'], [8, '0'], [66, 1], [10, 0], [20, 0], [70, flags],
+  ...verts.flat(), [0, 'SEQEND']];
+
+test('spline-fit POLYLINE (flag 4) measures fit vertices only, not the control frame', () => {
+  const fit = [[0, 0], [2.5, 2.5], [5, 3.3], [7.5, 2.5], [10, 0]];
+  const verts = [VERTEX(0, 0, 16), VERTEX(5, 5, 16), VERTEX(10, 0, 16), ...fit.map(([x, y]) => VERTEX(x, y, 8))];
+  const r = importDxf(dxf([polyline(4, verts)]));
+  assert.equal(r.entities.length, 1);
+  assert.equal(r.entities[0].points.length, 5);
+  let ref = 0;
+  for (let i = 1; i < fit.length; i++) ref += Math.hypot(fit[i][0] - fit[i - 1][0], fit[i][1] - fit[i - 1][1]);
+  near(total(r), ref);
+  assert.deepEqual(r.skipped, {});
+});
+
+test('polyface and polygon-mesh POLYLINEs are skipped as POLYLINE_MESH', () => {
+  const pface = polyline(64, [VERTEX(0, 0, 192), VERTEX(1, 0, 192), VERTEX(1, 1, 192),
+    [[0, 'VERTEX'], [8, '0'], [10, 0], [20, 0], [70, 128], [71, 1], [72, 2], [73, 3]]]);
+  const mesh = polyline(16, [VERTEX(0, 0, 64), VERTEX(1, 0, 64), VERTEX(0, 1, 64), VERTEX(1, 1, 64)]);
+  const r = importDxf(dxf([pface, mesh, LINE(0, 0, 2, 0)]));
+  assert.equal(r.entities.length, 1);
+  near(total(r), 2);
+  assert.deepEqual(r.skipped, { POLYLINE_MESH: 2 });
+});
