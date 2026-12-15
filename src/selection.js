@@ -101,10 +101,11 @@ export function factorFromReal(lengthUnits, baseUnit, realLength, realUnit) {
   return (realLength * unitToInches(realUnit)) / (lengthUnits * unitToInches(baseUnit));
 }
 
-// New userFactor after the drawing unit changes. A calibrated factor (!= 1)
-// is adjusted so the effective inches per unit, and so every total, is kept.
-// An uncalibrated factor (1) stays 1, so the new unit applies as-is.
-export function factorForUnitChange(factor, oldUnit, newUnit) {
-  if (factor === 1 || oldUnit === newUnit) return factor;
+// New userFactor after the drawing unit changes. A calibrated factor (set from
+// a measured line, whatever its value, even 1) is adjusted so the effective
+// inches per unit, and so every total, is kept. An uncalibrated factor (default
+// or typed by hand) is kept, so the new unit applies as-is.
+export function factorForUnitChange(factor, oldUnit, newUnit, calibrated) {
+  if (!calibrated || oldUnit === newUnit) return factor;
   return factor * unitToInches(oldUnit) / unitToInches(newUnit);
 }

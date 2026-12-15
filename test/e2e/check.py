@@ -217,8 +217,28 @@ with sync_playwright() as p:
     page.select_option('#unitSelect', 'in')
     page.fill('#factorInput', '2'); page.press('#factorInput', 'Enter')
     check('manual factor 2', text(page, 'totIn') == f'{expect * 2:.3f}', text(page, 'totIn'))
+    # a typed factor is not a calibration: unit change keeps it, total follows the unit
+    page.select_option('#unitSelect', 'mm')
+    check('manual factor kept on unit change', page.input_value('#factorInput') == '2'
+          and text(page, 'totIn') == f'{expect * 2 / 25.4:.3f}', page.input_value('#factorInput') + ' ' + text(page, 'totIn'))
+    page.select_option('#unitSelect', 'in')
     page.click('#btnResetScale')
     check('reset factor', text(page, 'totIn') == f'{expect:.3f}', text(page, 'totIn'))
+    # calibration that comes out at exactly 1 is still kept on unit change
+    page.click('#btnClear')
+    x, y = canvas_point(page, 5, 0)
+    page.mouse.click(x, y)
+    page.fill('#realLength', '10')
+    page.select_option('#realUnit', 'in')
+    page.click('#btnSetFromLine')
+    check('calibrated factor exactly 1', page.input_value('#factorInput') == '1'
+          and page.evaluate('perimeterTool.state.calibrated') is True, page.input_value('#factorInput'))
+    page.click('#btnAll')
+    page.select_option('#unitSelect', 'mm')
+    check('calibrated factor 1 kept on unit change', text(page, 'totIn') == f'{expect:.3f}'
+          and page.input_value('#factorInput') == '25.4', page.input_value('#factorInput') + ' ' + text(page, 'totIn'))
+    page.select_option('#unitSelect', 'in')
+    check('calibrated factor 1 back to in', page.input_value('#factorInput') == '1', page.input_value('#factorInput'))
     page.screenshot(path=os.path.join(OUT, 'desktop-dxf.png'))
 
     # performance: several thousand entities
@@ -238,6 +258,8 @@ with sync_playwright() as p:
     page.set_input_files('#fileInput', big)
     page.wait_for_function(f'perimeterTool.state.doc && perimeterTool.state.doc.entities.length === {n}', timeout=30000)
     t_load = page.evaluate('performance.now()') - t0
+    check('new file clears calibration', page.evaluate('perimeterTool.state.calibrated') is False
+          and page.input_value('#factorInput') == '1')
     t_all = page.evaluate("""(async () => { const t = performance.now(); document.getElementById('btnAll').click();
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return performance.now() - t; })()""")
     expect_big = 3600 * (8 + 4 * math.pi)

@@ -167,18 +167,27 @@ test('factorFromReal: 10-unit line in "in" that is really 5 ft gives factor 6', 
   assert.ok(Number.isNaN(factorFromReal(10, 'in', -1, 'in')));
 });
 
-test('factorForUnitChange keeps inchesPerUnit after calibration', async () => {
+test('factorForUnitChange: calibrated keeps inchesPerUnit (also for factor 1)', async () => {
   const { factorForUnitChange } = await import('../src/selection.js');
   const ents = [L('a', 0, 0, 10, 0)];
   const sel = new Set(['a']);
   // calibrate 10-unit line (in) to 5 ft: factor 6, total 60 in
   const f = factorFromReal(10, 'in', 5, 'ft');
   near(computeTotal(ents, sel, unitToInches('in') * f).inches, 60);
-  const f2 = factorForUnitChange(f, 'in', 'mm');
+  const f2 = factorForUnitChange(f, 'in', 'mm', true);
   near(f2, 6 * 25.4);
   near(computeTotal(ents, sel, unitToInches('mm') * f2).inches, 60);
-  // factor 1 means not calibrated: unit change applies as-is
-  assert.equal(factorForUnitChange(1, 'in', 'mm'), 1);
+  // calibration that came out exactly 1 is still a calibration
+  near(factorForUnitChange(1, 'in', 'mm', true), 25.4);
   // same unit is a no-op
-  assert.equal(factorForUnitChange(6, 'ft', 'ft'), 6);
+  assert.equal(factorForUnitChange(6, 'ft', 'ft', true), 6);
+});
+
+test('factorForUnitChange: not calibrated keeps the typed factor', async () => {
+  const { factorForUnitChange } = await import('../src/selection.js');
+  assert.equal(factorForUnitChange(1, 'in', 'mm', false), 1);
+  // a manually typed factor stays, so the total follows the new unit
+  assert.equal(factorForUnitChange(2, 'in', 'mm', false), 2);
+  const ents = [L('a', 0, 0, 10, 0)];
+  near(computeTotal(ents, new Set(['a']), unitToInches('mm') * 2).inches, 20 / 25.4);
 });

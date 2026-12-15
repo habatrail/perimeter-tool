@@ -23,6 +23,7 @@ const S = {
   layers: new Map(),  // name -> {count, visible}
   selected: new Set(),
   unit: 'in', factor: 1,
+  calibrated: false,  // factor set by "Set from selected line"
   view: { s: 1, tx: 0, ty: 0 },
   ox: 0, oy: 0,       // path origin offset for float precision
   basePath: null, selPath: null,
@@ -423,20 +424,20 @@ function updatePanel() {
 
 $('unitSelect').onchange = () => {
   const next = $('unitSelect').value;
-  const f = factorForUnitChange(S.factor, S.unit, next);
-  if (f !== S.factor) {
-    S.factor = f;
+  const f = factorForUnitChange(S.factor, S.unit, next, S.calibrated);
+  if (S.calibrated && next !== S.unit) {
     $('scaleStatus').textContent = `Scale kept from calibration, factor adjusted to ${+f.toPrecision(8)}.`;
   }
+  S.factor = f;
   S.unit = next;
   updatePanel();
 };
 $('factorInput').onchange = () => {
   const v = parseFloat($('factorInput').value);
-  if (v > 0 && Number.isFinite(v)) { S.factor = v; $('scaleStatus').textContent = ''; }
+  if (v > 0 && Number.isFinite(v)) { S.factor = v; S.calibrated = false; $('scaleStatus').textContent = ''; }
   updatePanel();
 };
-$('btnResetScale').onclick = () => { S.factor = 1; $('scaleStatus').textContent = 'Scale reset to 1.'; updatePanel(); };
+$('btnResetScale').onclick = () => { S.factor = 1; S.calibrated = false; $('scaleStatus').textContent = 'Scale reset to 1.'; updatePanel(); };
 $('btnSetFromLine').onclick = () => {
   if (S.selected.size !== 1) return;
   const gm = S.geo.get([...S.selected][0]);
@@ -448,6 +449,7 @@ $('btnSetFromLine').onclick = () => {
     return;
   }
   S.factor = f;
+  S.calibrated = true;
   $('scaleStatus').textContent = `Scale factor set to ${+f.toPrecision(8)}.`;
   updatePanel();
 };
@@ -519,6 +521,7 @@ function showDoc(doc, kind, { keepScale = false } = {}) {
   if (!keepScale) {
     S.unit = unknown ? 'in' : doc.units;
     S.factor = 1;
+    S.calibrated = false;
     $('scaleStatus').textContent = '';
   }
   $('unitSelect').value = S.unit;
