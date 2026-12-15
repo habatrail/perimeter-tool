@@ -78,3 +78,16 @@ test('non-finite arc angles do not hang', async () => {
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { timeout: 5000, encoding: 'utf8' });
   assert.equal(r.stdout.trim(), 'done', `timed out or failed: ${r.signal || r.stderr}`);
 });
+test('sweep 1 ulp above 2pi is a full turn (ellipse and arc)', () => {
+  // th = -1.736 and 2 to 362 deg give end - start exactly 1 ulp above 2pi;
+  // th = -1.7357 and 30 to 390 deg (reviewer cases) land on 2pi here, kept as guards
+  for (const th of [-1.7357, -1.736]) {
+    const el = { ...base, type: 'ellipse', cx: 0, cy: 0, mx: 1, my: 0, ratio: 1, start: -th, end: 2 * Math.PI - th };
+    near(entityLength(el), 2 * Math.PI, 1e-6);
+  }
+  const d = Math.PI / 180;
+  assert.ok(362 * d - 2 * d > 2 * Math.PI);
+  near(entityLength({ ...base, type: 'arc', cx: 0, cy: 0, r: 1, start: 2 * d, end: 362 * d }), 2 * Math.PI, 1e-12);
+  near(entityLength({ ...base, type: 'arc', cx: 0, cy: 0, r: 1, start: 30 * d, end: 390 * d }), 2 * Math.PI, 1e-12);
+  near(entityLength({ ...base, type: 'arc', cx: 0, cy: 0, r: 1, start: 0, end: 2 * Math.PI }), 2 * Math.PI, 1e-12);
+});

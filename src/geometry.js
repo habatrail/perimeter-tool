@@ -4,13 +4,15 @@ const SAMPLES = 256; // per segment, numeric entities
 
 const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
-// CCW sweep from start to end, in [0, 2pi] (exactly 2pi kept, a full turn).
-// Non-finite angles give 0 instead of looping forever.
+// CCW sweep from start to end, in [0, 2pi]. A sweep within 1e-9 of 2pi or
+// above it (e.g. 30 to 390 deg, or 1 ulp over 2pi from rounding) is a full
+// turn; larger sweeps are reduced mod 2pi. Non-finite angles give 0 instead of
+// looping forever.
 function sweep(start, end) {
   let s = end - start;
   if (!Number.isFinite(s)) return 0;
   if (s < 0) { s %= TWO_PI; if (s < 0) s += TWO_PI; }
-  else if (s > TWO_PI) s %= TWO_PI;
+  else if (s > TWO_PI - 1e-9) return TWO_PI;
   return s + 0; // no -0
 }
 
