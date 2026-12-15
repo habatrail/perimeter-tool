@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { importDxf, importDxfFromParsed } from '../src/dxf.js';
-import { entityLength } from '../src/geometry.js';
+import { entityLength, entityPoints } from '../src/geometry.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const fixture = (n) => fs.readFileSync(new URL(`./fixtures/${n}`, import.meta.url), 'utf8');
@@ -208,4 +208,72 @@ test('importDxf accepts an injected parser class; importDxfFromParsed is pure', 
   assert.equal(r.units, 'mm'); near(total(r), 5);
   const r2 = importDxfFromParsed({ header: {}, blocks: {}, entities: [] });
   assert.equal(r2.units, 'unknown');
+});
+
+// ---- review fixes: OCS and MINSERT arrays ----
+test('ARC with extrusion Z=-1 is mirrored to center (-5,0), 90 to 180 deg', () => {
+  const arc = [[0, 'ARC'], [8, '0'], [10, 5], [20, 0], [40, 2], [50, 0], [51, 90], [210, 0], [220, 0], [230, -1]];
+  const a = importDxf(dxf([arc])).entities[0];
+  assert.equal(a.type, 'arc');
+  near(a.cx, -5); near(a.cy, 0); near(a.r, 2);
+  near(a.start, Math.PI / 2); near(a.end, Math.PI);
+  near(entityLength(a), Math.PI);
+});
+
+test('LWPOLYLINE with extrusion Z=-1 mirrors points and bulge', () => {
+  const pl = [[0, 'LWPOLYLINE'], [8, '0'], [90, 2], [70, 0], [10, 1], [20, 0], [42, 1], [10, 3], [20, 0], [210, 0], [220, 0], [230, -1]];
+  const e = importDxf(dxf([pl])).entities[0];
+  near(e.points[0].x, -1); near(e.points[1].x, -3);
+  assert.equal(e.points[0].bulge, -1);
+  near(entityLength(e), Math.PI);
+});
+
+test('POLYLINE with extrusion Z=-1 mirrors x', () => {
+  const t = dxf([[[0, 'POLYLINE'], [8, '0'], [66, 1], [70, 0], [210, 0], [220, 0], [230, -1],
+    [0, 'VERTEX'], [8, '0'], [10, 2], [20, 0], [0, 'VERTEX'], [8, '0'], [10, 5], [20, 0], [0, 'SEQEND']]]);
+  const e = importDxf(t).entities[0];
+  near(e.points[0].x, -2); near(e.points[1].x, -5);
+});
+
+test('CIRCLE with handle and extrusion Z=-1 lands at (-cx, cy)', () => {
+  const c = [[0, 'CIRCLE'], [5, 'A1'], [8, '0'], [10, 4], [20, 3], [40, 1], [210, 0], [220, 0], [230, -1]];
+  const plain = [[0, 'CIRCLE'], [5, 'A2'], [8, '0'], [10, 4], [20, 3], [40, 1]];
+  const r = importDxf(dxf([c, plain]));
+  near(r.entities[0].cx, -4); near(r.entities[0].cy, 3);
+  near(r.entities[1].cx, 4);
+});
+
+test('CIRCLE without handle and extrusion stays unflipped, same length', () => {
+  const c = [[0, 'CIRCLE'], [8, '0'], [10, 4], [20, 3], [40, 1], [230, -1]];
+  const e = importDxf(dxf([c])).entities[0];
+  near(e.cx, 4); near(entityLength(e), 2 * Math.PI);
+});
+
+test('ELLIPSE with handle and extrusion Z=-1 runs clockwise', () => {
+  const el = [[0, 'ELLIPSE'], [5, 'B1'], [8, '0'], [10, 0], [20, 0], [30, 0], [11, 4], [21, 0], [31, 0], [40, 0.5],
+    [210, 0], [220, 0], [230, -1], [41, 0], [42, Math.PI / 2]];
+  const e = importDxf(dxf([el])).entities[0];
+  // same arc as (4cos t, -2 sin t), t in [0, pi/2]; stored CCW from (0,-2) to (4,0)
+  const pts = entityPoints(e);
+  near(pts[0][0], 0, 1e-6); near(pts[0][1], -2, 1e-6);
+  const last = pts[pts.length - 1];
+  near(last[0], 4, 1e-6); near(last[1], 0, 1e-6);
+});
+
+test('MINSERT 2x3 of a 1x1 square totals 24', () => {
+  const sq = [LINE(0, 0, 1, 0), LINE(1, 0, 1, 1), LINE(1, 1, 0, 1), LINE(0, 1, 0, 0)];
+  const ins = [...INSERT('SQ', 0, 0, 1, 1, 0), [70, 3], [71, 2], [44, 5], [45, 7]];
+  const r = importDxf(dxf([ins], { blocks: [block('SQ', sq)] }));
+  assert.equal(r.entities.length, 24);
+  near(total(r), 24);
+  assert.deepEqual(r.bounds, { minX: 0, minY: 0, maxX: 11, maxY: 8 });
+});
+
+test('MINSERT offsets follow the rotated frame, unscaled', () => {
+  const ins = [...INSERT('L', 0, 0, 2, 2, 90), [70, 2], [71, 1], [44, 10], [45, 0]];
+  const r = importDxf(dxf([ins], { blocks: [block('L', [LINE(0, 0, 1, 0)])] }));
+  // rotated 90: column offset (10,0) maps to (0,10); line scaled x2 along +y
+  assert.equal(r.entities.length, 2);
+  near(r.entities[1].x1, 0); near(r.entities[1].y1, 10);
+  near(r.entities[1].y2, 12);
 });

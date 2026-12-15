@@ -1,14 +1,28 @@
 // DXF import: dxf-parser output to the common entity list. Pure ES module.
 //
-// Browser use: call importDxfFromParsed(parsed) with the result of the
+// Browser use: call importDxfFromParsed(parsed[, ocsFlips]) with the result of the
 // browser-loaded parser; importDxf(text, ParserClass) accepts any parser class.
 //
 // INSERT handling: block geometry is transformed by an affine matrix.
-//  - line, spline, bezier-free types: points transform exactly.
+//  - line, spline: points transform exactly.
 //  - arc/circle/ellipse: similarity (uniform scale, any rotation, mirror) stays
 //    arc/circle (mirror swaps start/end); anything else becomes an exact ellipse.
 //  - bulge polys: similarity keeps bulges (negated on mirror); non-uniform
 //    transforms sample each bulge segment into 256 chords (bulge 0 poly).
+//  - MINSERT arrays (rowCount/columnCount) are expanded; spacing is applied in the
+//    insert's rotated frame, unscaled, as AutoCAD does.
+//
+// OCS: ARC, LWPOLYLINE and 2D POLYLINE with extrusion Z < 0 are mirrored in x
+// (arbitrary axis algorithm for normal (0,0,-1)). dxf-parser drops 210/220/230 on
+// CIRCLE and ELLIPSE, so importDxf pre-scans the raw text and records extrusion Z
+// per entity handle (code 5); importDxfFromParsed takes that as an optional map
+// {HANDLE: z}. Entities without a handle are left unflipped (a circle's length is
+// unaffected; its position and an ellipse's direction then may be wrong). Only
+// normals of +/-Z are handled; INSERT extrusion is ignored.
+//
+// Known limitation: dxf-parser does not provide SPLINE weights (group 41), so
+// rational splines import as non-rational (slightly off); fit-point-only splines
+// are skipped.
 import DxfParser from 'dxf-parser';
 import { entityPoints } from './geometry.js';
 
@@ -35,12 +49,13 @@ const isSimilarity = (m) => {
 };
 const scaleOf = (m) => Math.sqrt(Math.abs(det(m)));
 
-function insertMatrix(ins, base) {
+function insertMatrix(ins, base, ox = 0, oy = 0) {
   const rad = (ins.rotation || 0) * Math.PI / 180;
   const c = Math.cos(rad), s = Math.sin(rad);
   const sx = ins.xScale ?? 1, sy = ins.yScale ?? 1;
   const p = ins.position || { x: 0, y: 0 };
-  const R = [c * sx, s * sx, -s * sy, c * sy, p.x, p.y]; // translate * rotate * scale
+  // translate * rotate * array offset (rotated frame, unscaled) * scale
+  const R = [c * sx, s * sx, -s * sy, c * sy, p.x + c * ox - s * oy, p.y + s * ox + c * oy];
   return mul(R, [1, 0, 0, 1, -(base?.x || 0), -(base?.y || 0)]);
 }
 
@@ -98,7 +113,20 @@ function sampleBulgePoly(points, closed) {
 
 // Convert one parsed DXF entity (already local to its block) into zero or one
 // common entities, transformed by M. Returns null if unsupported.
-function convert(e, M, base) {
+const FLIP_X = [-1, 0, 0, 1, 0, 0];
+
+// extrusion Z < 0 for this entity? (OCS x axis is negated)
+function ocsFlipped(e, ocs) {
+  if (e.type === 'ARC' || e.type === 'LWPOLYLINE') return e.extrusionDirectionZ < 0;
+  if (e.type === 'POLYLINE') return !e.is3dPolyline && e.extrusionDirection?.z < 0;
+  if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') return typeof e.handle === 'string' && ocs[e.handle.toUpperCase()] < 0;
+  return false;
+}
+
+function convert(e, M0, base, ocs) {
+  const flip = ocsFlipped(e, ocs);
+  // ELLIPSE geometry is already WCS; its normal only reverses the minor axis.
+  const M = flip && e.type !== 'ELLIPSE' ? mul(M0, FLIP_X) : M0;
   const sim = isSimilarity(M);
   const mirrored = det(M) < 0;
   switch (e.type) {
@@ -131,7 +159,8 @@ function convert(e, M, base) {
       const ux = mj.x / a, uy = mj.y / a;
       const hasRange = e.startAngle !== undefined && e.endAngle !== undefined;
       const full = !hasRange || Math.abs(Math.abs(e.endAngle - e.startAngle) - TWO_PI) < 1e-9 || e.startAngle === e.endAngle;
-      return transformEllipseLike(M, e.center.x, e.center.y, ux, uy, -uy, ux, a, a * e.axisRatio,
+      const w = flip ? -1 : 1; // normal -Z: minor axis is rotated -90 from major
+      return transformEllipseLike(M, e.center.x, e.center.y, ux, uy, -uy * w, ux * w, a, a * e.axisRatio,
         full ? 0 : e.startAngle, full ? 0 : e.endAngle, full, base);
     }
     case 'LWPOLYLINE':
@@ -172,7 +201,7 @@ function boundsOf(entities) {
   return { minX, minY, maxX, maxY };
 }
 
-export function importDxfFromParsed(parsed) {
+export function importDxfFromParsed(parsed, ocs = {}) {
   const blocks = parsed.blocks || {};
   const entities = [];
   const skipped = {};
@@ -184,10 +213,16 @@ export function importDxfFromParsed(parsed) {
       if (e.type === 'INSERT') {
         const blk = blocks[e.name];
         if (!blk || depth > 16 || stack.includes(e.name)) { skip('INSERT'); continue; }
-        walk(blk.entities, mul(M, insertMatrix(e, blk.position)), depth + 1, [...stack, e.name]);
+        const cols = Math.max(1, e.columnCount || 1), rows = Math.max(1, e.rowCount || 1);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const IM = insertMatrix(e, blk.position, c * (e.columnSpacing || 0), r * (e.rowSpacing || 0));
+            walk(blk.entities, mul(M, IM), depth + 1, [...stack, e.name]);
+          }
+        }
         continue;
       }
-      const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' });
+      const out = convert(e, M, { id: String(nextId), layer: e.layer ?? '0' }, ocs);
       if (out) { entities.push(out); nextId++; } else skip(e.type);
     }
   };
@@ -197,6 +232,23 @@ export function importDxfFromParsed(parsed) {
   return { entities, units, bounds: boundsOf(entities), skipped };
 }
 
+// Raw-text pre-scan: {HANDLE: extrusionZ} for entities that have both a handle
+// (code 5) and a nonzero Z extrusion (code 230).
+export function scanExtrusions(text) {
+  const lines = text.split(/\r?\n/);
+  const out = {};
+  let handle = null, z = null;
+  const flush = () => { if (handle && z !== null && z !== 0) out[handle] = z; handle = null; z = null; };
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    const code = parseInt(lines[i], 10), val = lines[i + 1].trim();
+    if (code === 0) flush();
+    else if (code === 5 && handle === null) handle = val.toUpperCase();
+    else if (code === 230) z = parseFloat(val);
+  }
+  flush();
+  return out;
+}
+
 export function importDxf(text, ParserClass = DxfParser) {
-  return importDxfFromParsed(new ParserClass().parseSync(text));
+  return importDxfFromParsed(new ParserClass().parseSync(text), scanExtrusions(text));
 }
