@@ -2,6 +2,8 @@
 
 Open a DXF or vector PDF drawing, select lines, arcs and curves, and get the total cut length in inches, feet and mm. Built for laser and router quoting.
 
+**[Open the Perimeter Tool](https://habatrail.github.io/perimeter-tool/)**
+
 ## Use
 - Open or drop a `.dxf` or `.pdf`. DWG is not supported; export DXF instead.
 - Click or tap to select, Shift or Multi to add, Alt-drag or Box to box select. Select connected grabs a whole shape.
